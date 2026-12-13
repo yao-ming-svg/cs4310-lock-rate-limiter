@@ -1,0 +1,30 @@
+# build outputs
+build/
+*.o
+*.out
+*.exe
+
+# python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# LaTeX intermediates (the finished PDF in docs/ IS committed)
+*.aux
+*.log
+*.bbl
+*.blg
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+
+# secrets and local junk -- never commit these
+.env
+*.pem
+*.key
+credentials*
+node_modules/
+*:Zone.Identifier
+.DS_Store
