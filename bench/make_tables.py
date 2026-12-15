@@ -13,7 +13,7 @@ import statistics
 from plotlib import *
 
 os.makedirs(GENERATED, exist_ok=True)
-WORD = {0: "Zero", 1: "One", 2: "Two", 4: "Four", 8: "Eight", 10: "Ten", 16: "Sixteen", 32: "ThirtyTwo",
+WORD = {25: "TwentyFive", 0: "Zero", 1: "One", 2: "Two", 4: "Four", 8: "Eight", 10: "Ten", 16: "Sixteen", 32: "ThirtyTwo",
         100: "Hundred", 1000: "Thousand", 2000: "TwoThousand", 10000: "TenThousand", 100000: "HundredThousand"}
 NAME = {"tas": "Tas", "cas": "Cas", "two": "Two", "mutex": "Mutex", "none": "None"}
 
@@ -68,7 +68,7 @@ for lock, w in configs:
     macro(f"BugALost{tag}", f"{int(lost):,}".replace(",", r"\,"))
     macro(f"BugBBadMed{tag}", sig(b_bad_med))
     macro(f"BugBWorst{tag}", int(worst))
-    macro(f"BugBRounds", brounds)
+macro("BugBRounds", int(bug[0]["test_b_rounds"]))
 lines += [r"\bottomrule", r"\end{tabular}"]
 write("tab_bug.tex", "\n".join(lines) + "\n")
 
@@ -99,11 +99,11 @@ for r in scale:
     macro(f"OpsMin{tag}", sig(r["ops_per_s_min"] / 1e6))
     macro(f"OpsMax{tag}", sig(r["ops_per_s_max"] / 1e6))
     macro(f"Cpu{tag}", sig(r["cpu_us_per_op_median"]))                   # CPU us per acquisition
-    macro(f"Pfifty{tag}", sig(r["lat_p50_ns_median"] / 1e3))             # us
+    macro(f"Pfifty{tag}", f"{r['lat_p50_ns_median'] / 1e3:.3f}")             # us
     macro(f"Pninetyfive{tag}", sig(r["lat_p95_ns_median"] / 1e3))
     macro(f"Pninetynine{tag}", sig(r["lat_p99_ns_median"] / 1e3))
-    macro(f"Sleeps{tag}", sig(r["vcsw_per_kop_median"]))
-    macro(f"Preempts{tag}", sig(r["ivcsw_per_kop_median"]))
+    macro(f"Sleeps{tag}", sig(r["vcsw_per_kop_median"], 2))
+    macro(f"Preempts{tag}", sig(r["ivcsw_per_kop_median"], 2))
     macro(f"Fair{tag}", f"{r['fair_min_over_max_median']:.2f}")
     macro(f"CpuSecs{tag}", sig(r["cpu_s_median"]))
 
@@ -130,5 +130,99 @@ for mode, label in (("none", "no donation"), ("inherit", "priority inheritance")
     macro(f"Inv{mode.capitalize()}N", len(ws))
 lines += [r"\bottomrule", r"\end{tabular}"]
 write("tab_inversion.tex", "\n".join(lines) + "\n")
+
+# ---------------- derived quantities quoted in the prose ----------------
+def ops(lock, t, cs):
+    return cell(scale, lock, t, cs)["ops_per_s_median"]
+
+
+def ratio(name, a, b, digits=3):
+    macro(name, sig(a / b, digits))
+
+
+P = logical_cpus() or 0
+macro("NCpu", P)
+LONG = long_
+# throughput collapse from 1 thread to 8 and 32 threads, short critical section
+for lk in ("tas", "cas", "two"):
+    ratio(f"XDrop{NAME[lk]}EightShort", ops(lk, 1, 0), ops(lk, 8, 0), 2)
+ratio("XDropTasThirtyTwoShort", ops("tas", 1, 0), ops("tas", 32, 0), 3)
+ratio("XCpuGrowTasEightShort", cell(scale, "tas", 8, 0)["cpu_us_per_op_median"], cell(scale, "tas", 1, 0)["cpu_us_per_op_median"], 3)
+ratio("XTasOverTwoOneShort", ops("tas", 1, 0), ops("two", 1, 0), 2)
+ratio("XTasOverMutexOneShort", ops("tas", 1, 0), ops("mutex", 1, 0), 2)
+# the baseline against the hand-built locks, short critical section
+for t in (4, 8, 16, 32):
+    ratio(f"XMutexOverTas{WORD[t]}Short", ops("mutex", t, 0), ops("tas", t, 0), 2)
+    ratio(f"XMutexOverCas{WORD[t]}Short", ops("mutex", t, 0), ops("cas", t, 0), 2)
+    ratio(f"XMutexOverTwo{WORD[t]}Short", ops("mutex", t, 0), ops("two", t, 0), 2)
+ratio("XTwoOverTasThirtyTwoShort", ops("two", 32, 0), ops("tas", 32, 0), 2)
+ratio("XTwoOverCasThirtyTwoShort", ops("two", 32, 0), ops("cas", 32, 0), 2)
+# long critical section
+ratio("XTasOverMutexTwoLong", ops("tas", 2, LONG), ops("mutex", 2, LONG), 2)
+ratio("XCasOverMutexEightLong", ops("cas", 8, LONG), ops("mutex", 8, LONG), 2)
+ratio("XCasOverTwoEightLong", ops("cas", 8, LONG), ops("two", 8, LONG), 2)
+ratio("XMutexOverTasThirtyTwoLong", ops("mutex", 32, LONG), ops("tas", 32, LONG), 2)
+ratio("XMutexOverTwoThirtyTwoLong", ops("mutex", 32, LONG), ops("two", 32, LONG), 2)
+macro("SleepPctMutexTwoLong", sig(cell(scale, "mutex", 2, LONG)["vcsw_per_kop_median"] / 10, 3))
+macro("SleepPctMutexFourShort", sig(cell(scale, "mutex", 4, 0)["vcsw_per_kop_median"] / 10, 2))
+# latency tails
+for lk in ("tas", "cas"):
+    c = cell(scale, lk, 32, 0)
+    macro(f"PnnMsThirtyTwoShort{NAME[lk]}", sig(c["lat_p99_ns_median"] / 1e6, 3))          # ms
+    ratio(f"XTailMedian{NAME[lk]}ThirtyTwoShort", c["lat_p99_ns_median"], c["lat_p50_ns_median"], 3)
+# equation (1): cpu per acquisition = min(n, P) / X for locks that never sleep
+for lk, t in (("tas", 8), ("tas", 32), ("two", 8), ("mutex", 8)):
+    pred = min(t, P) / ops(lk, t, 0) * 1e6
+    macro(f"PredCpu{NAME[lk]}{WORD[t]}Short", sig(pred, 3))
+# spin-limit sweep, 8 threads
+def sw(n, cs):
+    return next(r for r in sweep if int(r["spin_limit"]) == n and int(r["cs_iters"]) == cs)["ops_per_s_median"]
+for cs, tag in ((0, "Short"), (LONG, "Long")):
+    ns_ = sorted({int(r["spin_limit"]) for r in sweep})
+    best = max(sw(n, cs) for n in ns_)
+    ratio(f"XSweepBestOverZero{tag}", best, sw(0, cs), 3)
+    macro(f"SweepBestN{tag}", next(n for n in ns_ if sw(n, cs) == best))
+ratio("XSweepHundredThousandOverCasLong", sw(100000, LONG), ops("cas", 8, LONG), 3)
+ratio("XSweepHundredThousandOverMutexLong", sw(100000, LONG), ops("mutex", 8, LONG), 2)
+ratio("XMutexOverSweepBestShort", ops("mutex", 8, 0), max(sw(n, 0) for n in {int(r["spin_limit"]) for r in sweep}), 2)
+# cost of ONE sleep on the critical path, a crude estimate from the spin-limit sweep at N = 0 (every acquisition
+# sleeps, so every sleep is on the critical path):
+#   (time per acquisition at N=0 - time per acquisition when it (almost) never sleeps) / (sleeps per acquisition)
+for cs, tag in ((0, "Short"), (LONG, "Long")):
+    ref = next(r for r in sweep if int(r["spin_limit"]) == 100000 and int(r["cs_iters"]) == cs)
+    r0 = next(r for r in sweep if int(r["spin_limit"]) == 0 and int(r["cs_iters"]) == cs)
+    dt = 1 / r0["ops_per_s_median"] - 1 / ref["ops_per_s_median"]
+    ds = (r0["vcsw_per_kop_median"] - ref["vcsw_per_kop_median"]) / 1000
+    macro(f"SleepCostTwoZero{tag}", sig(dt / ds * 1e6, 2))                # microseconds
+mx, tx = cell(scale, "mutex", 2, LONG), cell(scale, "tas", 2, LONG)
+macro("SleepCostMutex", sig((1 / mx["ops_per_s_median"] - 1 / tx["ops_per_s_median"]) / (mx["vcsw_per_kop_median"] / 1000) * 1e6, 2))
+macro("HoldUsLong", sig(1e6 / ops("tas", 1, LONG), 2))                 # one long critical section, microseconds
+# race
+nn = [r for r in bug if r["lock"] == "none" and int(r["window"]) == 25]
+macro("BugLostPctNoneTwentyFive", sig(100 * statistics.median(r["test_a_lost"] / r["test_a_expected"] for r in nn), 2))
+macro("BugBBadMedNoneTwentyFiveExact", sig(statistics.median(r["test_b_bad_rounds"] for r in nn), 4))
+macro("BugBBadMinNoneTwentyFive", int(min(r["test_b_bad_rounds"] for r in nn)))
+macro("BugBBadMaxNoneTwentyFive", int(max(r["test_b_bad_rounds"] for r in nn)))
+nz = [r for r in bug if r["lock"] == "none" and int(r["window"]) == 0]
+macro("BugBBadTotalNoneZero", int(sum(r["test_b_bad_rounds"] for r in nz)))
+macro("BugBRoundsTotalNoneZero", int(sum(r["test_b_rounds"] for r in nz)))
+macro("BugAttemptsFixedTotal", sum(1 for r in bug if r["lock"] != "none"))
+macro("BugFixedFailures", sum(1 for r in bug if r["lock"] != "none" and (r["test_a_lost"] > 0 or r["test_b_bad_rounds"] > 0)))
+ratio("XInvRatio", statistics.median(r["h_wait_s"] for r in inv if r["mode"] == "none"),
+      statistics.median(r["h_wait_s"] for r in inv if r["mode"] == "inherit"), 3)
+# size of the code base
+def loc(paths):
+    import glob
+    n = 0
+    for p in paths:
+        for f in glob.glob(os.path.join(ROOT, p)):
+            with open(f) as fh:
+                n += sum(1 for _ in fh)
+    return n
+macro("LocC", loc(["src/*.c", "src/*.h"]))
+macro("LocLockOnly", loc(["src/lock.c", "src/lock.h"]))
+macro("LocScripts", loc(["bench/*.sh", "bench/*.py", "tests/*.sh"]))
+macro("NRunsPerCell", int(scale[0]["reps"]))
+macro("RunSecs", sig(float(scale[0]["secs"]), 2))
 
 write("numbers.tex", "% generated by bench/make_tables.py from results/*.csv -- do not edit\n" + "\n".join(macros) + "\n")

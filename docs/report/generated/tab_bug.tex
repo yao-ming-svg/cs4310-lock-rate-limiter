@@ -1,0 +1,14 @@
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+lock & window & \multicolumn{2}{c}{Test A (counter)} & \multicolumn{2}{c}{Test B (limit)} \\
+\cmidrule(lr){3-4}\cmidrule(l){5-6}
+ & & failed & lost & failed & worst \\
+\midrule
+none & 25 & 20/20 & 1\,295\,475 & 20/20 & 6 \\
+none & 0 & 20/20 & 1\,249\,921 & 4/20 & 1 \\
+tas & 25 & 0/20 & 0 & 0/20 & 0 \\
+cas & 25 & 0/20 & 0 & 0/20 & 0 \\
+two & 25 & 0/20 & 0 & 0/20 & 0 \\
+mutex & 25 & 0/20 & 0 & 0/20 & 0 \\
+\bottomrule
+\end{tabular}
