@@ -1,0 +1,215 @@
+% AI assistance: drafted and revised with Claude (Anthropic); see the "Use of Generative AI" section.
+% IEEE conference format: the unmodified IEEEtran class (two columns, US Letter, 10 pt).
+% Every number below is a macro from generated/numbers.tex, written by bench/make_tables.py from results/*.csv.
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage{textcomp}
+\usepackage{fvextra}
+\usepackage{tikz}
+\usetikzlibrary{positioning,fit,backgrounds}
+\input{generated/numbers.tex}
+\newcommand{\us}{\,\textmu s}
+\newcommand{\Mps}{\,M/s}
+\newcommand{\code}[1]{\texttt{#1}}
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+\bstctlcite{IEEEexample:BSTcontrol}
+
+\title{Spinning, Sleeping and Priority Inheritance: Hand-Built Locks for an API Rate Limiter}
+
+\author{\IEEEauthorblockN{Yiming Lu}
+\IEEEauthorblockA{Department of Computer Science\\
+California State Polytechnic University, Pomona\\
+Pomona, CA, USA\\
+yiminglu@cpp.edu}}
+
+\maketitle
+
+\begin{abstract}
+An API gateway that admits at most $L$ requests per customer must make its check-and-increment step indivisible, so every request thread contends for one lock. We built that lock three ways in C from C11 atomics and POSIX threads: a test-and-set spinlock, a compare-and-swap spinlock, and a two-phase lock that spins a bounded number of times and then sleeps. The same code with no lock is the deliberately broken version, and the pthread mutex is the baseline. On a 12-thread laptop under WSL2, with \NRunsPerCell{} runs per point, we measured throughput, 50th, 95th and 99th percentile acquisition latency, CPU time and context switches for 1 to 32 threads and two critical-section lengths. Without a lock the shared counter lost \BugLostPctNoneTwentyFive{}\% of its increments, and the limit was exceeded in \BugBFailNoneTwentyFive{} of 20 attempts; each of the four locks prevented both failures in 20 of 20 attempts. The spinlocks collapse as threads are added: throughput falls \XDropTasEightShort{}-fold from one thread to eight, and with 32 threads their 99th-percentile latency reaches \PnnMsThirtyTwoShortTas{} ms. The pthread mutex beats all three hand-built locks from four threads upward on the short critical section, by up to \XMutexOverTasThirtyTwoShort{} times, while spinning wins on the long section until threads outnumber CPUs. Priority inheritance cut a high-priority thread's wait from \InvNoneMed{} s to \InvInheritMed{} s. Our two-phase lock never overtook the baseline: sleeping paid off only past the CPU count, and our sleep path was costly.\footnote{\url{https://github.com/yao-ming-svg/cs4310-lock-rate-limiter}}
+\end{abstract}
+
+\begin{IEEEkeywords}
+lock contention, mutual exclusion, performance measurement, priority inversion, spinlocks, tail latency
+\end{IEEEkeywords}
+
+\section{Introduction}
+A service that sells API access usually promises each customer at most $L$ requests per time window. The enforcement code is small: read the customer's counter, compare it with $L$, and increment it. It is also the one line every request thread passes through, so under load it is a contended critical section. If the check and the increment are not one indivisible step, concurrent requests all pass the check and the customer receives more than $L$.
+
+Making the step indivisible is a locking problem, and the best lock depends on things the programmer does not control: how long the critical section is, how many threads there are, and how many cores are free. A spinlock burns a core while it waits and can stall behind a preempted holder. A sleeping lock pays a context switch on every contended hand-off. A low-priority holder can keep a high-priority request waiting. We measured these costs on one real machine instead of quoting them.
+
+We built the lock three ways from C11 atomics and POSIX threads, compared the results with the pthread mutex, reproduced the race with the lock removed, and reproduced and fixed a priority inversion (Fig.~\ref{fig:arch} shows the system). Our contributions are:
+\begin{itemize}
+\item three hand-built locks (test-and-set, compare-and-swap and a two-phase spin-then-sleep lock) and a pthread baseline behind one interface (\LocLockOnly{} lines of C);
+\item a stress test that fails the unsynchronized version in every attempt and passes each lock in every attempt (Section~\ref{sec:race});
+\item measurements of throughput, p50/p95/p99 acquire latency, CPU cost, context switches and fairness for 1 to 32 threads, short and long critical sections, \NRunsPerCell{} runs per point;
+\item a negative result: the library mutex beats all three hand-built locks on short critical sections from four threads up, and we say why (Section~\ref{sec:disc});
+\item a priority-inversion demonstration and its fix; all code and raw data are public.
+\end{itemize}
+Section~\ref{sec:bg} gives the background, Section~\ref{sec:design} the design, Section~\ref{sec:impl} the implementation and Section~\ref{sec:res} the results. Section~\ref{sec:disc} discusses them and their limits, Section~\ref{sec:rel} covers related work and Section~\ref{sec:concl} concludes.
+
+\section{Background}\label{sec:bg}
+\subsection{Atomic Instructions and Spinlocks}
+Test-and-set atomically writes 1 to a word and returns the old value; compare-and-swap writes only if the word still holds an expected value~\cite{osc,herlihy}. Either gives a spinlock: a thread loops until its atomic operation succeeds. Each attempt is a read-modify-write that needs the cache line in exclusive state, so with many spinners the line moves between cores on every attempt, and Anderson showed that this makes test-and-set spinlocks slow as processors are added~\cite{anderson}. Test-and-test-and-set reads the word first, which a cache can serve without traffic, and attempts the atomic only when the word looks free~\cite{herlihy}. Queue locks give each waiter its own flag~\cite{mcs}.
+
+\subsection{Spinning Versus Sleeping}
+A thread that cannot get the lock can sleep instead. That removes the wasted cycles but costs a system call and a context switch to sleep and another to wake. Karlin et al.\ studied policies that spin for about the cost of blocking and then block~\cite{karlin}. Linux builds the sleeping side from futexes, which keep the uncontended path in user space~\cite{franke}. Condition variables have Mesa semantics: a woken thread must re-check its condition in a loop~\cite{lampson}.
+
+\subsection{Priority Inversion}
+Under strict priorities, a high-priority thread blocked on a lock held by a low-priority thread can be delayed by any medium-priority thread that preempts the holder. Priority inheritance raises the holder to the priority of its highest-priority waiter while it holds the lock~\cite{sha}. Linux provides it for pthread mutexes as \code{PTHREAD\_PRIO\_INHERIT}, built on rt-mutexes~\cite{rtmutex}.
+
+\section{Design}\label{sec:design}
+\subsection{Architecture}
+Fig.~\ref{fig:arch} shows the parts. Request threads call \code{admit()}, which takes the lock, admits the request only if the customer's counter is below $L$, and releases. The lock is a \code{lock\_t} whose kind is chosen at run time, so the same \code{admit()} code runs under each lock and under no lock at all, which is the broken version. Three harnesses drive \code{lock\_t}: \code{stress} for correctness, \code{bench} for measurement and \code{pi\_demo} for priority inversion. Shell scripts run them and write CSV files, and plotting scripts turn those into the figures and tables.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[font=\footnotesize,>=stealth,
+  box/.style={draw,rounded corners=1pt,align=center,inner sep=2pt,minimum height=7mm}]
+\node[box] (th) at (0.8,0) {request\\threads};
+\node[box] (ad) at (3.6,0) {\code{admit()}\\check, then count};
+\node[box] (lk) at (6.6,0) {\code{lock\_t}};
+\node[box] (ct) at (3.6,-1.4) {\code{admitted} $\le L$};
+\node[box,text width=17mm] (kd) at (6.6,-1.5) {\code{none tas cas two mutex}};
+\node[draw,dashed,rounded corners=2pt,fit=(th)(ad)(lk)(ct)(kd),inner sep=2.5mm] (sut) {};
+\draw[->] (th)--(ad);
+\draw[->] (ad)--(lk);
+\draw[->] (ad)--(ct);
+\draw[->] (lk)--(kd);
+\node[box] (st) at (1.3,-3.6) {\code{stress}\\races};
+\node[box] (be) at (4.0,-3.6) {\code{bench}\\speed};
+\node[box] (pi) at (6.7,-3.6) {\code{pi\_demo}\\inversion};
+\foreach \h in {st,be,pi} \draw[->] (\h.north)--(\h.north |- sut.south);
+\node[box,text width=8mm*8.5] (pl) at (4.0,-5.0) {\code{bench/*.sh} $\rightarrow$ \code{results/*.csv}\\$\rightarrow$ \code{bench/plot\_*.py} $\rightarrow$ figures, tables};
+\foreach \h in {st,be,pi} \draw[->] (\h.south)--(\h.south |- pl.north);
+\end{tikzpicture}
+\caption{System overview. Request threads call \code{admit()}, which takes a \code{lock\_t}; the dashed box is the system under test, which three harnesses drive, and their output becomes the figures and tables.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{The Locks}
+\emph{test\&set} loops on \code{atomic\_flag\_test\_and\_set} with acquire ordering and releases with a release-ordered clear. \emph{compare\&swap} loops on a weak compare-exchange of the word from 0 to 1. Both execute the x86 \code{PAUSE} hint between attempts. The \emph{two-phase} lock first spins up to $N$ times, reading the word and attempting a compare-exchange only if it reads 0 (test-and-test-and-set~\cite{herlihy}). If that fails it locks an internal mutex $m$, increments a \code{waiters} counter, and waits on a condition variable in a loop until it can take the word. Release stores 0 and, if \code{waiters} is positive, locks $m$ and signals. The \emph{mutex} baseline is an unmodified \code{pthread\_mutex\_t}.
+
+\subsection{Decisions That Mattered}
+\emph{No lost wakeup.} A releaser stores the word and then reads \code{waiters}, while a sleeper increments \code{waiters} and then reads the word. Store-then-load on two different variables can be reordered unless both sides are sequentially consistent, in which case the releaser could miss a sleeper that never wakes. The word and \code{waiters} therefore use sequentially consistent operations, and $m$ protects only the condition variable, never the data.
+
+\emph{Bounded, documented spinning.} The project forbids busy-waiting without a written reason. \code{lock.c} states it: spinning is acceptable only while the holder is probably running on another core, so the two-phase lock bounds its spin with $N$.
+
+\emph{Priority donation in the kernel.} A user-space lock cannot change the holder's scheduling priority atomically with a waiter blocking, so the fix for priority inversion uses \code{PTHREAD\_PRIO\_INHERIT} rather than a hand-written donation.
+
+\section{Implementation}\label{sec:impl}
+The system is \LocC{} lines of C11 in \code{src/} (\LocLockOnly{} of them the locks) and \LocScripts{} lines of shell and Python scripts. It builds with \code{gcc} 15.2.0 \code{-O2 -Wall -Wextra -pthread} with no warnings, uses only C11 atomics~\cite{c11} and POSIX threads, and has no third-party libraries. \code{make test} runs 14 checks: each fixed lock must pass both stress tests, the broken version must fail, the benchmark's own mutual-exclusion check must hold, and bad arguments must be rejected. The implementation is available at \url{https://github.com/yao-ming-svg/cs4310-lock-rate-limiter}.~\cite{repo}.
+
+The benchmark releases all threads at a barrier, keeps each thread's counters on its own cache line to avoid false sharing, and takes CPU time and context-switch counts from \code{getrusage}. Reading the clock costs about as much as an uncontended acquire, so latency is sampled: one acquisition in 256 for the short critical section and one in 4 for the long one, into a log-linear histogram whose percentiles are within about 3\% of the true value.
+
+Three things fought back. The check-then-act race almost never failed at first because the window between check and update was a few instructions, so the stress test takes the work done in that window as a parameter. Clock reads distorted the benchmark until we sampled them. Defining \code{\_GNU\_SOURCE} in both the Makefile and the sources produced warnings, so it is defined only in the sources.
+
+\section{Results}\label{sec:res}
+This section gives the setup, the reproduced race (Table~\ref{tab:bug}), throughput (Fig.~\ref{fig:scale}), latency and sleeping (Fig.~\ref{fig:lat}, Table~\ref{tab:lat}), the spin limit (Fig.~\ref{fig:sweep}) and priority inversion (Table~\ref{tab:inv}).
+
+\subsection{Setup}
+All numbers come from one laptop: an Intel Core i7-1355U (two performance cores with two hardware threads each, eight efficient cores, 15 W base power~\cite{ark}), \NCpu{} logical CPUs, 7.6 GiB RAM, Ubuntu 26.04.1 under WSL2 with kernel 6.18.33.2-microsoft-standard-WSL2, on AC power, compiled with \code{gcc} 15.2.0. WSL2 runs Linux in a virtual machine and reports 6 cores with 2 threads each, so we do not know which physical core ran which thread. Each run lasts \RunSecs{} s and each configuration is run \NRunsPerCell{} times; we report the median and, where it matters, the minimum and maximum. In the workload every thread loops lock, \code{counter++}, work, unlock, with no pause between requests, so contention is maximal. The short critical section has no work inside; the long one runs 2000 iterations of a volatile add loop (\HoldUsLong{}\us\ measured on one thread). Latency is the time spent inside \code{lock\_acquire()}; its floor of about 0.03\us\ is the cost of reading the clock. The baselines are the pthread mutex and the naive test-and-set spinlock; the two-phase lock uses $N=2000$ unless stated. Raw runs are in \code{results/}.
+
+\subsection{Reproducing the Race}\label{sec:race}
+The stress test releases 8 threads together at a barrier. Test A has each thread increment a shared \code{volatile} counter 200\,000 times (1\,600\,000 expected). Test B is the rate limiter: 8\,000 requests per round compete for a limit of 1000, for 300 rounds with fresh threads, with 25 units of work between the check and the update (the \emph{window}; a real gateway looks the customer up there). Each configuration was run 20 times. The broken version printed (long lines wrapped by the typesetter, nothing else changed):
+\VerbatimInput[fontsize=\scriptsize,breaklines=true,breakanywhere=true,xleftmargin=1mm]{../../results/evidence/stress_none_window25.txt}
+and the same run with the compare-and-swap lock printed:
+\VerbatimInput[fontsize=\scriptsize,breaklines=true,breakanywhere=true,xleftmargin=1mm]{../../results/evidence/stress_cas_window25.txt}
+Table~\ref{tab:bug} summarizes all attempts. Without a lock, Test A failed in 20 of 20 attempts, losing a median of \BugLostPctNoneTwentyFive{}\% of the increments, and the limit was exceeded in 20 of 20 attempts, in a median of \BugBBadMedNoneTwentyFiveExact{} of 300 rounds (from \BugBBadMinNoneTwentyFive{} to \BugBBadMaxNoneTwentyFive{}). With no window the limit race is rare: Test B failed in only \BugBFailNoneZero{} of 20 attempts (\BugBBadTotalNoneZero{} of \BugBRoundsTotalNoneZero{} rounds), so one passing run proves nothing, while Test A fails every time. The mechanism is that \code{counter++} is a load, an add and a store, so two threads load the same value and one increment is lost, and in the same way several threads pass the check before any of them increments. The four locks failed in \BugFixedFailures{} of \BugAttemptsFixedTotal{} attempts.
+
+\begin{table}[!t]
+\caption{Race reproduction, 20 attempts per row. Window is the work between check and update; failed counts attempts with at least one violation; lost is the median number of increments lost out of 1\,600\,000; worst is the largest over-admission in any round.}
+\label{tab:bug}
+\centering\footnotesize
+\input{generated/tab_bug.tex}
+\end{table}
+
+\subsection{Throughput Against Thread Count}
+As Fig.~\ref{fig:scale} shows, with one thread the spinlocks run at \OpsTasOneShort{}\Mps\ (test-and-set) and \OpsCasOneShort{}\Mps\ (compare-and-swap), about \XTasOverTwoOneShort{} times the two-phase lock (\OpsTwoOneShort{}\Mps) and the mutex (\OpsMutexOneShort{}\Mps). Adding threads collapses the spinlocks: test-and-set falls \XDropTasEightShort{}-fold at 8 threads and \XDropTasThirtyTwoShort{}-fold at 32, where it delivers \OpsTasThirtyTwoShort{}\Mps. The mutex does not collapse: it is \XMutexOverTasFourShort{}, \XMutexOverTasEightShort{} and \XMutexOverTasThirtyTwoShort{} times faster than test-and-set at 4, 8 and 32 threads, and \XMutexOverTwoThirtyTwoShort{} times faster than the two-phase lock at 32. With the long critical section the picture reverses at low thread counts: at 2 threads test-and-set is \XTasOverMutexTwoLong{} times faster than the mutex, at 8 threads compare-and-swap is \XCasOverMutexEightLong{} times faster than the mutex and \XCasOverTwoEightLong{} times faster than the two-phase lock, and only at 32 threads, beyond the \NCpu{} CPUs, is the mutex fastest, \XMutexOverTasThirtyTwoLong{} times ahead of test-and-set.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{../figures/scale.pdf}
+\caption{Throughput against thread count for (a) the short and (b) the long critical section. Markers are medians of 5 runs and bars span the minimum to the maximum; the dotted line marks the 12 logical CPUs. Generated by \code{bench/run\_scale.sh}, plotted by \code{bench/plot\_scale.py}.}
+\label{fig:scale}
+\end{figure}
+
+\subsection{Latency, Fairness and Sleeping}
+Fig.~\ref{fig:lat} and Table~\ref{tab:lat} give acquire latency, the number of voluntary context switches (``sleeps'') per 1000 acquisitions and fairness (the fewest over the most acquisitions made by any one thread). Latency tracks throughput. At 8 threads the 99th percentile is \PninetynineTasEightShort{}\us\ for test-and-set and \PninetynineMutexEightShort{}\us\ for the mutex. Past the CPU count the spinlock tails explode: at 32 threads test-and-set and compare-and-swap have 99th percentiles of \PnnMsThirtyTwoShortTas{} ms and \PnnMsThirtyTwoShortCas{} ms, \XTailMedianTasThirtyTwoShort{} and \XTailMedianCasThirtyTwoShort{} times their medians, with involuntary context switches rising from \PreemptsTasEightShort{} to \PreemptsTasThirtyTwoShort{} per 1000 acquisitions and fairness falling to \FairTasThirtyTwoShort{}. The two-phase lock and the mutex keep the 99th percentile at \PninetynineTwoThirtyTwoShort{}\us\ and \PninetynineMutexThirtyTwoShort{}\us. The mutex's median stays at or below \PfiftyMutexSixteenShort{}\us\ at every thread count while its 99th percentile climbs.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{../figures/latency.pdf}
+\caption{Acquire latency against thread count for (a) the short and (b) the long critical section. Solid lines are the 99th percentile (bars span the minimum to the maximum over runs), dotted lines with open markers the median. Generated by \code{bench/run\_scale.sh}, plotted by \code{bench/plot\_latency.py}.}
+\label{fig:lat}
+\end{figure}
+
+\begin{table}[!t]
+\caption{Acquire latency and sleeping, short critical section. Sleeps are voluntary context switches per 1000 acquisitions; fair.\ is the fewest over the most acquisitions by any one thread.}
+\label{tab:lat}
+\centering\footnotesize
+\input{generated/tab_latency_short.tex}
+\end{table}
+
+\subsection{The Spin Limit}
+Fig.~\ref{fig:sweep} varies $N$ for the two-phase lock at 8 threads. Never spinning ($N=0$) is the worst choice: it is \XSweepBestOverZeroShort{} times slower than the best $N$ for the short section and \XSweepBestOverZeroLong{} times slower for the long one, with \SweepSleepsZeroShort{} and \SweepSleepsZeroLong{} sleeps per 1000 acquisitions, so every acquisition sleeps at least once. For the short section throughput is flat from $N=1000$ upward (about \SweepOpsThousandShort{}\Mps) and stays \XMutexOverSweepBestShort{} times below the mutex. For the long section it keeps rising to the largest $N$ tried: $N=100\,000$ reaches \SweepOpsHundredThousandLong{}\Mps, \XSweepHundredThousandOverCasLong{} times compare-and-swap and \XSweepHundredThousandOverMutexLong{} times the mutex, with almost no sleeping.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{../figures/sweep.pdf}
+\caption{Two-phase lock throughput against spin limit $N$ at 8 threads for (a) the short and (b) the long critical section, with compare-and-swap and the pthread mutex at 8 threads for reference. Generated by \code{bench/run\_sweep.sh} (reference lines from \code{bench/run\_scale.sh}), plotted by \code{bench/plot\_sweep.py}.}
+\label{fig:sweep}
+\end{figure}
+
+\subsection{Priority Inversion}
+Three \code{SCHED\_FIFO} threads share one CPU: L (priority 10) holds the lock and needs 200 ms of CPU inside it, M (20) needs 500 ms and never uses the lock, and H (30) wants the lock. Without donation H waited \InvNoneMed{} s; with \code{PTHREAD\_PRIO\_INHERIT} it waited \InvInheritMed{} s, \XInvRatio{} times less (Table~\ref{tab:inv}). The output of the first run of each mode was:
+\VerbatimInput[fontsize=\scriptsize,breaklines=true,breakanywhere=true,xleftmargin=1mm,firstline=2,lastline=2]{../../results/evidence/inversion_none.txt}
+\VerbatimInput[fontsize=\scriptsize,breaklines=true,breakanywhere=true,xleftmargin=1mm,firstline=2,lastline=2]{../../results/evidence/inversion_inherit.txt}
+
+\begin{table}[!t]
+\caption{High-priority thread's wait for the lock, 5 runs per mode.}
+\label{tab:inv}
+\centering\footnotesize
+\input{generated/tab_inversion.tex}
+\end{table}
+
+\section{Discussion}\label{sec:disc}
+\subsection{What the Numbers Mean}
+\emph{Spinlocks spend cycles waiting for a cache line.} For locks that never sleep, CPU time per acquisition should equal the number of runnable threads divided by throughput:
+\begin{equation}
+c \approx \frac{\min(n,P)}{X}, \label{eq:cpu}
+\end{equation}
+with $n$ threads, $P$ logical CPUs and throughput $X$. Equation~\eqref{eq:cpu} predicts \PredCpuTasEightShort{}\us\ for test-and-set at 8 threads and \PredCpuTasThirtyTwoShort{}\us\ at 32, and we measured \CpuTasEightShort{}\us\ and \CpuTasThirtyTwoShort{}\us. All threads were busy for the whole run, yet throughput fell, so the cycles went to waiting. Our explanation is the one in the literature~\cite{anderson,david}: every attempt is an atomic read-modify-write that moves the lock's cache line between cores. We did not read hardware counters, so this is an inference from CPU time and latency, not a measured miss rate.
+
+\emph{The mutex wins by letting waiters sleep and the runner keep the lock.} At 4 threads the mutex's threads slept on \SleepPctMutexFourShort{}\% of acquisitions and cost \CpuMutexFourShort{}\us\ of CPU per acquisition against \CpuTasFourShort{}\us\ for test-and-set, so few threads touch the lock word at once. Its median acquire is only \PfiftyMutexThirtyTwoShort{}\us\ even at 32 threads, which means most acquisitions find the lock free: a running thread tends to re-take it while the others sleep, so the line stays in one core's cache. Fairness over a whole run is still \FairMutexThirtyTwoShort{}, so turns rotate slowly. The price is the 99th-percentile tail of \PninetynineMutexThirtyTwoShort{}\us.
+
+\emph{Our two-phase lock does not get this benefit.} At $N=2000$ it spins like the others (\SleepsTwoEightShort{} sleeps per 1000 acquisitions at 8 threads) and collapses like them. Spinning less does not rescue it: at $N=0$ every acquisition sleeps and each sleep costs roughly \SleepCostTwoZeroShort{}--\SleepCostTwoZeroLong{}\us\ on the critical path, estimated from the extra time per acquisition divided by the sleeps per acquisition, against \SleepCostMutex{}\us\ for the mutex at 2 threads. We suspect the cause is a second lock: every sleeper and every releaser with \code{waiters} positive must take the internal mutex $m$, so the sleep path itself contends. We did not measure contention on $m$.
+
+\emph{Preemption makes spinning dangerous.} The \PnnMsThirtyTwoShortTas{}--\PnnMsThirtyTwoShortCas{} ms tails at 32 threads are several scheduler time slices, and they appear exactly when involuntary context switches appear. This fits lock-holder preemption, where a preempted holder stalls every spinner until it runs again; we did not trace holders directly. Sleeping waiters do not burn their time slices, which is why the two-phase lock, which sleeps at \SleepsTwoThirtyTwoShort{} per 1000 acquisitions, beats the spinlocks by \XTwoOverTasThirtyTwoShort{} times at 32 threads.
+
+\emph{Whether to sleep depends on the hold time.} A long critical section lasts \HoldUsLong{}\us, shorter than a sleep and wake, so the mutex at 2 threads slept on \SleepPctMutexTwoLong{}\% of acquisitions and lost to the spinlocks by \XTasOverMutexTwoLong{} times. This is the trade-off of competitive spinning~\cite{karlin}: spin when the expected wait is shorter than blocking, sleep when it is longer. One result we cannot explain: the two-phase lock's long-section throughput dips at 8 threads (\OpsTwoEightLong{}\Mps) and recovers at 16 (\OpsTwoSixteenLong{}\Mps).
+
+\subsection{Limits and Threats to Validity}
+This is one machine, under a virtualized scheduler, on a 15 W hybrid processor whose thread placement we cannot see; the 12-CPU crossover in the figures is specific to it. The \NRunsPerCell{} runs of a point ran back to back, so their spread understates variation between sessions: an earlier session on the same machine, whose data we did not keep, put the long-section two-phase lock at some spin limits up to about twice as fast. Latency is sampled and bounded below by the clock cost. Hardware counters were not collected. The race depends on the window parameter, and a real gateway's window is unknown. Our two-phase lock is a simple design, so its weak result is about this implementation, not the spin-then-sleep idea. The inversion test uses one CPU.
+
+\subsection{With Another Month}
+We would implement the sleep path directly on futexes instead of a condition variable and a second mutex, add an adaptive spin limit and a queue lock~\cite{mcs}, collect hardware counters on a Linux machine without virtualization, and repeat the runs in separate sessions.
+
+\section{Related Work}\label{sec:rel}
+Anderson measured spinlock alternatives and found that test-and-set degrades with processor count~\cite{anderson}; Mellor-Crummey and Scott's queue lock avoids it by giving each waiter its own flag~\cite{mcs}. Our spinlocks share one word and show the same collapse; we did not build a queue lock. Karlin et al.\ evaluated spin-then-block policies~\cite{karlin}; our two-phase lock uses a fixed spin limit, and our sweep shows that a good limit depends on the critical section. The glibc mutex we use as baseline follows the futex design~\cite{franke}. David et al.\ measured how hardware sets the cost of synchronization across machines~\cite{david}; we study one small machine and add latency tails. Priority inheritance goes back to Sha et al.~\cite{sha}, and Linux implements it in kernel rt-mutexes~\cite{rtmutex}, which is what our fix uses.
+
+\section{Conclusion}\label{sec:concl}
+We built test-and-set, compare-and-swap and two-phase locks for a rate-limiter's check-then-count step and measured them against the pthread mutex on a 12-thread laptop. The unlocked code lost \BugLostPctNoneTwentyFive{}\% of increments, and every lock fixed it in 20 of 20 attempts. Spinlocks collapsed \XDropTasEightShort{}-fold by 8 threads and reached 99th-percentile latencies of \PnnMsThirtyTwoShortTas{} ms at 32; the library mutex was up to \XMutexOverTasThirtyTwoShort{} times faster on short critical sections, while spinning won on long ones until threads outnumbered CPUs. Priority inheritance cut a high-priority wait \XInvRatio{}-fold.
+
+\section*{Use of Generative AI}
+Claude (Anthropic) was used throughout this project: it drafted and revised the C sources, the tests, the benchmark and plotting scripts and the text of this report, and helped fix code and design the tests. The author built the code, ran every measurement on his own machine and is responsible for the content. The repository README and the header of each source file state the same.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}
