@@ -1,0 +1,3 @@
+mode: no donation (broken)   (L=10 M=20 H=30, all pinned to cpu 11)
+H waited 0.658 s for the lock   (whole demo took 0.700 s)
+expected: about 0.7 s (L's remaining work PLUS all of M's 0.5 s)

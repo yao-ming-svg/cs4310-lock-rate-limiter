@@ -1,0 +1,12 @@
+date:           2026-12-15T00:43:23Z
+os:             Ubuntu 26.04.1 LTS
+kernel:         Linux 6.18.33.2-microsoft-standard-WSL2
+cpu:            13th Gen Intel(R) Core(TM) i7-1355U
+logical cpus:   12
+cores/socket:   6   threads/core: 2   sockets: 1
+ram:            7.6 GiB
+compiler:       gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+flags:          -std=c11 -O2 -Wall -Wextra -pthread
+run settings:   2 s per run, 5 runs per cell, threads = 1 2 4 8 16 32, long critical section = 2000 loop iterations, spin_limit = 2000
+note:           running under WSL2 (virtualised scheduler)
+power:          AC power

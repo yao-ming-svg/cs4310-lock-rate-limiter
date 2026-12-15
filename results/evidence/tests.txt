@@ -1,0 +1,21 @@
+== 1. fixed locks pass both stress tests (8 threads, 100 rounds)
+  PASS  stress tas
+  PASS  stress cas
+  PASS  stress two
+  PASS  stress mutex
+== 2. blocking path under oversubscription (32 threads)
+  PASS  stress two, 32 threads, spin limit 100
+  PASS  stress two, spin limit 0 (always sleeps)
+== 3. the broken version must fail
+  PASS  stress none fails Test A (as it must)
+== 4. benchmark mutual-exclusion check
+  PASS  bench tas counter == acquisitions
+  PASS  bench cas counter == acquisitions
+  PASS  bench two counter == acquisitions
+  PASS  bench mutex counter == acquisitions
+== 5. argument checking
+  PASS  unknown lock rejected
+  PASS  bench refuses the broken lock
+  PASS  zero threads rejected
+
+14 passed, 0 failed

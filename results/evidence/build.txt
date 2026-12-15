@@ -1,0 +1,6 @@
+make[1]: Entering directory '/home/yao/cs4310-lock-rate-limiter'
+mkdir -p build
+gcc -std=c11 -O2 -Wall -Wextra -pthread -o build/stress src/stress.c src/lock.c
+gcc -std=c11 -O2 -Wall -Wextra -pthread -o build/bench src/bench.c src/lock.c
+gcc -std=c11 -O2 -Wall -Wextra -pthread -o build/pi_demo src/pi_demo.c
+make[1]: Leaving directory '/home/yao/cs4310-lock-rate-limiter'

@@ -1,0 +1,3 @@
+lock=none threads=8 window=25
+Test A (lost updates): expected 1600000, got 269935, lost 1330065  -> FAIL
+Test B (over-limit):   limit 1000, 38 of 300 rounds admitted MORE than the limit (worst overshoot 5)  -> FAIL

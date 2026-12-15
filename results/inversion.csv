@@ -1,0 +1,11 @@
+mode,trial,h_wait_s,demo_total_s
+none,1,0.658,0.700
+none,2,0.659,0.700
+none,3,0.659,0.701
+none,4,0.658,0.700
+none,5,0.658,0.700
+inherit,1,0.179,0.700
+inherit,2,0.179,0.700
+inherit,3,0.179,0.700
+inherit,4,0.179,0.701
+inherit,5,0.179,0.700
