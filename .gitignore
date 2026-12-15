@@ -28,3 +28,4 @@ credentials*
 node_modules/
 *:Zone.Identifier
 .DS_Store
+docs/report/report.pdf
