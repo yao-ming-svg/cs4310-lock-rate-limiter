@@ -27,7 +27,13 @@ test: all
 reproduce: all
 	bench/run_all.sh
 
+plots:   # redraw figures and tables from the CSVs already in results/ (seconds, no re-measuring)
+	python3 bench/plot_scale.py
+	python3 bench/plot_latency.py
+	python3 bench/plot_sweep.py
+	python3 bench/make_tables.py
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test reproduce clean
+.PHONY: all test reproduce plots clean

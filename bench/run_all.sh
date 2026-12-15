@@ -8,6 +8,7 @@
 cd "$(dirname "$0")/.." || exit 1
 if [ -n "$QUICK" ]; then export SECS=0.3 REPS=2 ATTEMPTS=3 TRIALS=2; echo "QUICK mode: results are not publishable" >&2; fi
 set -eo pipefail
+python3 -c 'import matplotlib' 2>/dev/null || { echo "matplotlib is missing. Install it first: sudo apt install python3-matplotlib   (or: pip install matplotlib)" >&2; exit 1; }
 R="${RESULTS_DIR:-results}"
 mkdir -p "$R/evidence"
 make clean
